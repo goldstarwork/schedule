@@ -46,7 +46,11 @@ header.bar{position:sticky;top:env(safe-area-inset-top,0px);z-index:5;background
 .icon-btn{border:1px solid var(--line);background:var(--surface);border-radius:8px;width:32px;height:32px;display:grid;place-items:center;font-size:16px;line-height:1}
 .ghost{border:1px solid var(--line);background:var(--surface);border-radius:8px;padding:5px 10px;font-size:14px}
 select.ghost{padding-right:6px}
-.status{font-size:13px;color:var(--muted);margin-left:auto}
+.status{font-size:13px;color:var(--muted);margin-left:auto;cursor:pointer}
+.ldtime{position:fixed;inset:0;z-index:9999;background:rgba(0,0,0,.35);display:flex;align-items:center;justify-content:center;padding:16px}
+.ldtime>div{background:#fff;color:#222;border-radius:12px;max-width:420px;width:100%;max-height:85vh;overflow:auto;padding:14px 16px;font-size:14px;line-height:1.6;box-shadow:0 6px 30px rgba(0,0,0,.25)}
+.ldtime h3{margin:0 0 8px;font-size:16px;display:flex;justify-content:space-between;align-items:center}
+.ldtime table{width:100%;border-collapse:collapse}.ldtime td{padding:2px 4px;border-bottom:1px solid #eee}.ldtime td:last-child{text-align:right;white-space:nowrap}
 .status.err{color:var(--bad)}
 
 main{padding-block:14px 80px;zoom:var(--zoom,1)}
@@ -2125,6 +2129,21 @@ function openTrash() {
   sh.hidden = false;
 }
 function setStatus(msg, err) { const s = $('#status'); s.textContent = msg; s.classList.toggle('err', !!err); }
+// 載入花了多久（2026-11-29）：點上方的「已同步」就看得到，手機上也看得到，截圖給 Claude 查哪裡慢
+const LD = { laps: [], lists: {}, poll: null };
+const ldLap = w => { const t = (performance.now() / 1000).toFixed(1); LD.laps.push([w, t]); console.info('[載入]', w, t + ' 秒'); };
+document.getElementById('status').addEventListener('click', () => {
+  const row = (a, b) => `<tr><td>${esc(a)}</td><td>${esc(b)}</td></tr>`;
+  const lists = Object.entries(LD.lists).sort((a, b) => parseFloat(b[1].t) - parseFloat(a[1].t));
+  const box = document.createElement('div'); box.className = 'ldtime';
+  box.innerHTML = `<div><h3>載入時間<button class="icon-btn x" aria-label="關閉">×</button></h3>
+    <div style="color:#666;font-size:12px">從打開頁面開始算的秒數。${esc([IN_TEAMS ? 'Teams' : '瀏覽器', navigator.userAgent.match(/iPhone|iPad|Android|Mac|Windows/)?.[0], new Date().toLocaleTimeString('zh-TW', { hour12: false })].filter(Boolean).join('・'))}</div>
+    <table>${LD.laps.map(([w, t]) => row(w, t + ' 秒')).join('')}</table>
+    ${lists.length ? `<div style="margin-top:8px;font-weight:600">每張清單（第一次讀）</div><table>${lists.map(([k, v]) => row(LIST_NAMES[k] || k, `${v.t} 秒・${v.n} 筆`)).join('')}</table>` : ''}
+    ${LD.poll ? `<div style="margin-top:8px;color:#666">最近一次背景更新：${LD.poll} 秒</div>` : ''}</div>`;
+  box.addEventListener('click', e => { if (e.target === box || e.target.closest('.x')) box.remove(); }); // 只顯示資訊，按外面可以關
+  document.body.appendChild(box);
+});
 
 /* ---------- 支援・團隊：人數與姓名 ---------- */
 function teamEditor(t) {
@@ -4142,7 +4161,7 @@ function graphBackend() {
     return o;
   };
   const L = k => `/sites/${site.id}/lists/${ids[k]}`;
-  const why = {}, tried = {};
+  const why = {}, tried = {}; let fromCache = false, schemaReady = Promise.resolve(false);
   // 讀一張清單的欄位；選用清單讀不到時記下原因，之後會自動再試
   async function loadCols(k, bad) {
     let cs;
@@ -4187,6 +4206,21 @@ function graphBackend() {
   return {
     raw: call,
     async init() {
+      // 2026-11-29：清單 ID、欄位名稱記在這台裝置（不是機密），下次打開直接用、背景再確認一次，手機上少等好幾秒
+      const SKEY = 'gw-schema:' + SC.siteUrl, SIG = JSON.stringify([LIST_NAMES, FIELD_DEFS, SC.fields || null, OPTIONAL_LISTS]).length + ':' + Object.keys(FIELD_DEFS).join(',');
+      let hit = null; try { hit = JSON.parse(localStorage.getItem(SKEY) || 'null'); } catch (_) {}
+      const snap = () => JSON.stringify({ site: site && { id: site.id, displayName: site.displayName }, ids, cols, kinds, dts });
+      const save = () => { try { localStorage.setItem(SKEY, JSON.stringify({ sig: SIG, at: Date.now(), ...JSON.parse(snap()), why })); } catch (_) {} };
+      if (hit && hit.sig === SIG && Date.now() - (hit.at || 0) < 7 * 864e5 && hit.site && hit.ids) {
+        site = hit.site; Object.assign(ids, hit.ids); Object.assign(cols, hit.cols); Object.assign(kinds, hit.kinds); Object.assign(dts, hit.dts); Object.assign(why, hit.why || {});
+        fromCache = true;
+        const before = snap();
+        schemaReady = this.init0().then(() => { save(); return snap() !== before; }).catch(e => { console.warn('背景確認清單欄位失敗', e); try { localStorage.removeItem(SKEY); } catch (_) {} return false; });
+        return;
+      }
+      await this.init0(); save();
+    },
+    async init0() {
       let u; try { u = new URL(SC.siteUrl); } catch (_) { throw userErr('config.js 的 siteUrl 不是正確的網址。'); }
       try { site = await call('GET', `/sites/${u.hostname}:${u.pathname.replace(/\/+$/, '')}?$select=id,displayName,webUrl`); }
       catch (e) {
@@ -4205,9 +4239,15 @@ function graphBackend() {
       await pool(Object.keys(ids).map(k => () => loadCols(k, bad)), 8);
       if (bad.length) throw userErr('清單裡找不到這些欄位：' + bad.join('、') + '。請對照指南的清單設計檢查。');
     },
+    schemaReady: () => schemaReady,
     has: k => !!ids[k],
     hasCol: (k, f) => !!(cols[k] && cols[k][f]),
     async items(k, since) {
+      // 用的是這台裝置記的欄位：如果清單或欄位改過（400／404），等背景確認完再讀一次
+      try { return await this.items0(k, since); }
+      catch (e) { if (fromCache && (e.status === 400 || e.status === 404)) { fromCache = false; await schemaReady; return this.items0(k, since); } throw e; }
+    },
+    async items0(k, since) {
       if (!ids[k] && !(await ensure(k))) return [];
       const rc = rangeCol(k, since);
       // 工時清單有「只能讀自己建的項目」：一般權限的讀取連管理員都只拿到自己的。改用 SharePoint REST（完全控制範圍）讀，讀不到才退回 Graph
@@ -4408,7 +4448,9 @@ function makeDb(B, ME) {
   async function load() {
     const g = gen;
     const since = full ? '' : from;
-    const [js, xs, dd, st, op, tr, tm, km, vr, pr, sy, nf, xf, hl] = await Promise.all(LISTS.map(k => !full && SKIP.has(k) ? [] : B.items(k, RANGED.has(k) ? since : '')));
+    const tl = performance.now(), firstLd = !Object.keys(LD.lists).length;
+    const [js, xs, dd, st, op, tr, tm, km, vr, pr, sy, nf, xf, hl] = await Promise.all(LISTS.map(k => !full && SKIP.has(k) ? [] : B.items(k, RANGED.has(k) ? since : '').then(r => { if (firstLd) LD.lists[k] = { t: ((performance.now() - tl) / 1000).toFixed(1), n: r.length }; return r; })));
+    if (!firstLd) LD.poll = ((performance.now() - tl) / 1000).toFixed(1);
     if (g !== gen || busy) return false; // 讀取途中有人存檔，這次的結果可能是舊的，丟掉等下一輪
     const ext = new Map();
     for (const r of xs) { const k = r.f.key; if (!k) continue; if (!ext.has(k)) ext.set(k, []); ext.get(k).push({ itemId: r.id, v: extOf(r) }); }
@@ -4814,14 +4856,17 @@ function makeDb(B, ME) {
     },
     async start() {
       // 權限、資料、同事名單同時讀，不用排隊
-      const t0 = performance.now(); const lap = w => console.info('[載入]', w, ((performance.now() - t0) / 1000).toFixed(1) + ' 秒');
+      const lap = ldLap;
       const pPerm = loadMyPerms().then(() => lap('權限'));
       const pLoad = (async () => { if (!(await load())) await load(); lap('資料'); })();
       await pPerm;
-      const pAcc = loadAccounts().then(() => lap('同事名單'));
-      await Promise.all([pLoad, pAcc]);
+      // 2026-11-29：同事名單（權限管理、發通知才用到）改到背景讀，不擋「已同步」。讀完之前先放自己一個人，權限照樣判斷得出來
+      if (!M.accounts.length) M.accounts = [{ id: ME.id, name: ME.name || '', mail: ME.mail || '', upn: ME.upn || '', perms: [...M.myPerms] }];
+      accBusy = loadAccounts().then(() => { lap('同事名單（背景）'); sortAccounts(); emit('config'); saveCache(true); }).catch(e => console.warn('讀不到同事名單', e)).finally(() => { accBusy = null; });
+      await pLoad;
       sortAccounts();
       emitAll(true); saveCache(true);
+      B.schemaReady && B.schemaReady().then(ch => { if (ch) { console.info('清單欄位有改過，重新讀一次'); sync(); } });
       setInterval(() => { if (document.visibilityState === 'visible' && !busy) sync(); }, Math.max(15, +SC.pollSeconds || 30) * 1000);
       document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible') sync(); });
     }
@@ -4871,7 +4916,7 @@ async function sendTeams(B, me, m) {
 // 畫面重畫時，保留權限表、依人員表格左右捲動的位置（不然一打勾就跳回最左邊）
 { const _render = render; render = function () { const xs = [...document.querySelectorAll('.permwrap, .gridwrap')].map(e => e.scrollLeft); _render(); document.querySelectorAll('.permwrap, .gridwrap').forEach((e, i) => { if (xs[i]) e.scrollLeft = xs[i]; }); }; }
 /* ---------- 打開時先顯示這台裝置上次的資料（只在 Teams 裡；按帳號分開存），背景再更新 ---------- */
-const BOOT_T0 = performance.now(); const bootLap = w => console.info('[載入]', w, ((performance.now() - BOOT_T0) / 1000).toFixed(1) + ' 秒');
+const bootLap = ldLap;
 const CACHE_DB = (() => { const no = () => Promise.reject(Object.assign(new Error('資料還在更新'), { userMsg: '資料還在更新，請稍候幾秒再試' })); const ref = () => ({ set: no, update: no, delete: no, get: no, onSnapshot: () => () => {} }); return { collection: () => ({ doc: ref, onSnapshot: () => () => {} }), doc: ref }; })();
 function showCache() {
   try {
@@ -4952,6 +4997,13 @@ function refresh() {
 
 <!--
 ================ 修改紀錄（最新的在最上面） ================
+
+2026-11-29 00:45　手機打開變慢（「更新中」要 10 秒以上）——只改讀資料的方式，畫面、功能不變；班表、車輛管理都有影響（兩邊用同一套讀取）
+  ・同事名單（Teams 團隊＋各權限群組的成員，權限管理頁、發通知才用得到）改到背景讀，不再擋「已同步」。
+    讀完之前先用自己一個人判斷權限，讀完會自動補上（通常晚 1～2 秒）。
+  ・清單 ID、欄位名稱記在這台裝置（gw-schema，不是機密），下次打開直接用，背景再確認一次；
+    清單或欄位改過時會自動重讀，讀到 400／404 也會等確認完再讀一次。7 天沒打開就重新讀。
+  ・點上方的「已同步」會跳出「載入時間」：每一步、每張清單花幾秒、幾筆。還是慢的話截圖這個畫面。
 每次更新都在這裡加一段。上傳前可以先看這裡，知道這一版改了什麼。
 出問題時，把上一版 index.html 重新上傳就能還原（config.js 不用動）。
 
