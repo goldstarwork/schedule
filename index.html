@@ -2140,7 +2140,8 @@ document.getElementById('status').addEventListener('click', () => {
     <div style="color:#666;font-size:12px">從打開頁面開始算的秒數。${esc([IN_TEAMS ? 'Teams' : '瀏覽器', navigator.userAgent.match(/iPhone|iPad|Android|Mac|Windows/)?.[0], new Date().toLocaleTimeString('zh-TW', { hour12: false })].filter(Boolean).join('・'))}</div>
     <table>${LD.laps.map(([w, t]) => row(w, t + ' 秒')).join('')}</table>
     ${lists.length ? `<div style="margin-top:8px;font-weight:600">每張清單（第一次讀）</div><table>${lists.map(([k, v]) => row(LIST_NAMES[k] || k, `${v.t} 秒・${v.n} 筆`)).join('')}</table>` : ''}
-    ${LD.poll ? `<div style="margin-top:8px;color:#666">最近一次背景更新：${LD.poll} 秒</div>` : ''}</div>`;
+    ${LD.poll ? `<div style="margin-top:8px;color:#666">最近一次背景更新：${LD.poll} 秒</div>` : ''}
+    ${LD.notify ? `<div style="margin-top:8px;color:#666;word-break:break-all">通知紀錄：${esc(LD.notify)}</div>` : ''}</div>`;
   box.addEventListener('click', e => { if (e.target === box || e.target.closest('.x')) box.remove(); }); // 只顯示資訊，按外面可以關
   document.body.appendChild(box);
 });
@@ -3701,10 +3702,10 @@ function updateNotifyBtn() {
   b.hidden = !canNotify(); b.innerHTML = n ? `通知更新 <b>${n}</b>` : '通知更新'; b.classList.toggle('has', !!n);
 }
 // 第一次使用時，把目前的班表當作「已通知」的起點
-let NF_BASE_PENDING = false, NF_BASE_FAIL = false;
+let NF_BASE_PENDING = false, NF_BASE_FAIL = false, NF_BASE_DONE = false;
 function ensureNotifyBase() {
-  if (S.notify || NF_BASE_PENDING || NF_BASE_FAIL || !S.notifyLoaded || !S.loaded.jobs || !canNotify()) return;
-  NF_BASE_PENDING = true;
+  if (S.notify || NF_BASE_PENDING || NF_BASE_FAIL || NF_BASE_DONE || !S.notifyLoaded || !S.loaded.jobs || !canNotify()) return;
+  NF_BASE_PENDING = true; NF_BASE_DONE = true; // 一次打開最多存一次起點（11-29：避免讀不懂時一直新增）
   S.db.doc('notify/last').set({ at: Date.now(), by: '（起點）', jobs: confirmedNow(), stays: confirmedStays() }).catch(e => { NF_BASE_FAIL = true; console.warn('通知起點存不進去', e); }).finally(() => { NF_BASE_PENDING = false; });
 }
 const accountOfStaff = n => (S.config.accounts || []).find(a => a.staff === n);
@@ -4279,6 +4280,18 @@ function graphBackend() {
         return { id: String(r.Id), f, author: { id: '', name: r.Author?.Title || '', mail: r.Author?.EMail || '' }, editor: { id: '', name: r.Editor?.Title || '', mail: '' }, at: Date.parse(r.Modified || '') || 0 };
       });
     },
+    // 2026-11-29：只讀最新幾筆（通知紀錄只需要最新那一筆 last；清單裡多出來的舊筆數不用讀）
+    async latest(k, n) {
+      if (!ids[k] && !(await ensure(k))) return [];
+      try {
+        const origin = new URL(SC.siteUrl).origin; const scopes = [origin + '/AllSites.Read'];
+        const sel = ['Id', 'Modified', ...Object.values(cols[k])].join(',');
+        const r = await fetch(`${SC.siteUrl.replace(/\/+$/, '')}/_api/web/lists(guid'${ids[k]}')/items?$select=${sel}&$orderby=Id desc&$top=${n}`, { headers: { Authorization: 'Bearer ' + await getToken(scopes), Accept: 'application/json;odata=nometadata' } });
+        if (!r.ok) throw Object.assign(new Error('SharePoint ' + r.status), { status: r.status });
+        const j = await r.json();
+        return (j.value || []).map(x => { const f = {}; for (const [lk, nm] of Object.entries(cols[k])) f[lk] = x[nm]; return { id: String(x.Id), f, author: { id: '', name: '', mail: '' }, editor: { id: '', name: '', mail: '' }, at: Date.parse(x.Modified || '') || 0 }; });
+      } catch (e) { console.warn('只讀最新幾筆失敗，改成全部讀', LIST_NAMES[k], e); const all = await this.items(k, ''); return all.sort((a, b) => b.id - a.id).slice(0, n); }
+    },
     spState: () => ({ ok: spOk, why: spWhy }),
     async create(k, f) { if (!ids[k] && !(await ensure(k, true))) throw userErr(`讀不到「${LIST_NAMES[k]}」清單：${why[k] || ''}。如果剛加權限，SharePoint 可能要幾分鐘到一小時才會生效，請稍後重新整理再試。`); const r = await guard(k, call('POST', `${L(k)}/items`, { fields: out(k, f) })); return r.id; },
     async patch(k, id, f) { await guard(k, call('PATCH', `${L(k)}/items/${id}/fields`, out(k, f))); },
@@ -4449,7 +4462,7 @@ function makeDb(B, ME) {
     const g = gen;
     const since = full ? '' : from;
     const tl = performance.now(), firstLd = !Object.keys(LD.lists).length;
-    const [js, xs, dd, st, op, tr, tm, km, vr, pr, sy, nf, xf, hl] = await Promise.all(LISTS.map(k => !full && SKIP.has(k) ? [] : B.items(k, RANGED.has(k) ? since : '').then(r => { if (firstLd) LD.lists[k] = { t: ((performance.now() - tl) / 1000).toFixed(1), n: r.length }; return r; })));
+    const [js, xs, dd, st, op, tr, tm, km, vr, pr, sy, nf, xf, hl] = await Promise.all(LISTS.map(k => !full && SKIP.has(k) ? [] : (k === 'notify' ? B.latest(k, 20) : B.items(k, RANGED.has(k) ? since : '')).then(r => { if (firstLd) LD.lists[k] = { t: ((performance.now() - tl) / 1000).toFixed(1), n: r.length }; return r; })));
     if (!firstLd) LD.poll = ((performance.now() - tl) / 1000).toFixed(1);
     if (g !== gen || busy) return false; // 讀取途中有人存檔，這次的結果可能是舊的，丟掉等下一輪
     const ext = new Map();
@@ -4488,8 +4501,17 @@ function makeDb(B, ME) {
     // 住宿
     M.stays = new Map(sy.map(r => { let d = {}; try { d = JSON.parse(textOf(r.f.data) || '{}') || {}; } catch (_) {} return ['st' + r.id, { itemId: r.id, data: { ...d, hotel: r.f.hotel || '', jobId: r.f.key || d.jobId || '', checkIn: r.f.checkIn || '', checkOut: r.f.checkOut || '' } }]; }));
     // 上次通知的版本
-    M.notify = null; M.notifyItem = null;
-    for (const r of nf) if (String(r.f.title || '').trim() === 'last') { try { M.notify = JSON.parse(textOf(r.f.data) || 'null'); M.notifyItem = r.id; } catch (_) {} }
+    // 2026-11-29：通知紀錄只有一筆 last。以前讀不懂 Data 時會一直新增新的一筆（11-27～29 多出兩萬多筆），
+    // 現在：只看最新 20 筆，讀不懂也記住最新那一筆、之後改那一筆，不再新增；讀不懂的原因記在「載入時間」
+    const prevNotify = M.notify; M.notify = null; M.notifyItem = null; let nfBad = null;
+    const nfRows = nf.filter(r => String(r.f.title || '').trim() === 'last').sort((a, b) => b.id - a.id);
+    for (const r of nfRows) {
+      const raw = r.f.data; let v;
+      try { v = JSON.parse(textOf(raw) || 'null'); } catch (_) { try { v = JSON.parse(String(raw ?? '') || 'null'); } catch (e2) { if (!nfBad) nfBad = { id: r.id, raw: String(raw ?? ''), txt: textOf(raw) }; continue; } }
+      M.notify = v; M.notifyItem = r.id; break;
+    }
+    if (!M.notifyItem && nfRows.length) { M.notifyItem = nfRows[0].id; M.notify = prevNotify; }
+    LD.notify = nfBad ? `讀不懂第 ${nfBad.id} 筆：長度 ${nfBad.raw.length}（轉文字後 ${nfBad.txt.length}），開頭「${nfBad.raw.slice(0, 40)}」結尾「${nfBad.raw.slice(-40)}」` : (nfRows.length ? `正常（最新第 ${nfRows[0].id} 筆）` : '還沒有');
     // 外調公司的固定車名冊
     M.xfleet = {};
     // 飯店清單
@@ -4997,6 +5019,11 @@ function refresh() {
 
 <!--
 ================ 修改紀錄（最新的在最上面） ================
+
+2026-11-29 01:10　找到變慢的原因：「通知紀錄」清單多出 23,986 筆（應該只有 1 筆「last」），每次打開都整張讀，要 22 秒——只影響班表
+  ・通知紀錄改成只讀最新 20 筆（SharePoint 依 Id 由新到舊），多出來的舊筆數不再拖慢。
+  ・讀不懂 Data 時不再新增新的一筆：記住最新那一筆、之後改那一筆；一次打開最多存一次「通知起點」。
+  ・讀不懂的原因（長度、開頭、結尾）顯示在「載入時間」最下面，用來找出為什麼會讀不懂。
 
 2026-11-29 00:45　手機打開變慢（「更新中」要 10 秒以上）——只改讀資料的方式，畫面、功能不變；班表、車輛管理都有影響（兩邊用同一套讀取）
   ・同事名單（Teams 團隊＋各權限群組的成員，權限管理頁、發通知才用得到）改到背景讀，不再擋「已同步」。
