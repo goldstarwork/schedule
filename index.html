@@ -119,6 +119,13 @@ body.full .wrap{max-width:none}
 .jt{font-family:var(--font-num);font-size:14px;font-weight:600;line-height:1.3}
 .jt small{display:block;font-family:var(--font-body);font-weight:400;font-size:12px;color:var(--muted)}
 .jt .none{color:var(--line);font-weight:500}
+.jt .tslot{display:block;margin-top:4px;padding-top:3px;border-top:1px dashed var(--line);font-family:var(--font-body);font-weight:400;font-size:11px;line-height:1.3;color:var(--muted)}
+.jt .tslot b{font-family:var(--font-num);font-weight:600;font-size:13px;color:var(--accent)}
+.slotbox{border:1px dashed var(--line);border-radius:8px;padding:8px;margin-top:8px;background:var(--surface-2)}
+.slothead{display:flex;gap:8px;align-items:center;flex-wrap:wrap;margin-bottom:6px}
+.slothead .slotn{font-weight:600;font-size:13px}
+.slothead input.slotplace{flex:1;min-width:120px;width:auto}
+.pg .cj-call{color:var(--accent)}
 .jm{min-width:0;display:grid;gap:5px}
 .jm h3{margin:0;font-size:15px;font-weight:700;display:flex;gap:8px;align-items:center;flex-wrap:wrap}
 .num{font-family:var(--font-num);font-size:12px;color:var(--muted);font-weight:500}
@@ -872,7 +879,8 @@ const RANK = { ok: 1, check: 2, clash: 3, leave: 4 };
 function ownSpan(j, n) {
   const r0 = S.times.get(timeKey(j.id, n));
   const r = r0 ? [r0, ...(r0.alts || [])].filter(validRec).sort((a, b) => (b.at || 0) - (a.at || 0))[0] : null;
-  return r && r.start && r.end ? { start: r.start, end: r.end } : j;
+  if (r && r.start && r.end) return { start: r.start, end: r.end };
+  const x = slotOf(j, n); return x ? { start: x.time, end: j.end } : j;
 }
 function analyze(date) {
   const list = jobsOn(date).filter(j => !j.unattended);
@@ -921,8 +929,20 @@ function tsubHTML(j) {
 }
 function timeHTML(j) {
   const t = j.start ? (j.end ? `${j.start}–${isOvernight(j) ? '隔天' : ''}${j.end}` : j.start) : '';
-  if (!t) return `<div class="jt"><span class="none">—</span>${tsubHTML(j)}</div>`;
-  return `<div class="jt">${esc(t)}${tsubHTML(j)}</div>`;
+  if (!t) return `<div class="jt"><span class="none">—</span>${tsubHTML(j)}${slotsHTML(j)}</div>`;
+  return `<div class="jt">${esc(t)}${tsubHTML(j)}${slotsHTML(j)}</div>`;
+}
+/* ---------- 時段（2026-12-03）：同一場次有人要比較早或比較晚到。
+   場次的時間＝主要時段；另外最多 3 個時段，各自有時間、地點（選填）、哪些人（支援團隊整隊）。
+   沒勾進時段的人照場次時間。通知、依人員、衝突檢查都看這個人自己的時段。 ---------- */
+const SLOT_MAX = 3;
+const slotsOf = j => (j && j.slots || []).filter(x => x && x.time);
+const slotOf = (j, n) => slotsOf(j).find(x => (x.people || []).includes(n)) || null;
+const teamSlotOf = (j, t) => slotsOf(j).find(x => (x.teams || []).includes(t)) || null;
+const slotWho = x => [...(x.people || []), ...(x.teams || [])];
+const slotLabel = x => x.time + (x.place ? ' ' + x.place : '');
+function slotsHTML(j) {
+  return slotsOf(j).map(x => `<span class="tslot"><b>${esc(x.time)}</b>${x.place ? ' ' + esc(x.place) : ''}${slotWho(x).length ? '<br>' + esc(slotWho(x).join('、')) : ''}</span>`).join('');
 }
 
 /* ---------- render ---------- */
@@ -1099,7 +1119,8 @@ function renderPerson() {
     const ld = (j.leaders || []).includes(n) ? 'lead' : ''; const tt = (j.teams || []).find(t => t.name === n);
     // 只顯示這個人的工作時間（不顯示場次時間），依登入者的權限，看得到的才顯示
     const tm = tt ? teamTimeSummary(j, tt) : timeText(timeOf(j.id, n));
-    return `<button class="cell-job ${c} ${ld}" data-act="edit" data-id="${esc(j.id)}" title="${esc(j.title)}"><span class="cj-n">${j.tentative ? '<i class="cj-tent">預</i>' : ''}${esc(j.title + (tt ? ` ${tt.count || 0}人` : ''))}</span>${tm ? `<span class="cj-t">${esc(tm)}</span>` : ''}</button>`;
+    const cs = tm ? null : (tt ? teamSlotOf(j, n) : slotOf(j, n)); // 還沒填工時、在時段裡：顯示他幾點到
+    return `<button class="cell-job ${c} ${ld}" data-act="edit" data-id="${esc(j.id)}" title="${esc(j.title)}"><span class="cj-n">${j.tentative ? '<i class="cj-tent">預</i>' : ''}${esc(j.title + (tt ? ` ${tt.count || 0}人` : ''))}</span>${tm ? `<span class="cj-t">${esc(tm)}</span>` : cs ? `<span class="cj-t cj-call" title="這一場他的到達時間">${esc(slotLabel(cs))}</span>` : ''}</button>`;
   };
   for (const [g, label, all] of GROUPS) {
     const list = names.filter(n => grpOf(n) === g && (all ? (isActive(S.config.staff.find(x => x.name === n) || {}) || busy(n)) : busy(n)));
@@ -1197,7 +1218,7 @@ async function renameStaff(oldN, newN) {
   const dayList = [...S.days.entries()].filter(([, d]) => (d.leave || []).includes(oldN) || (d.office || []).includes(oldN));
   const ok = await write(async () => {
     await S.db.doc('config/main').set({ ...S.config, staff: S.config.staff.map(p => p.name === oldN ? { ...p, name: newN } : p.leader === oldN ? { ...p, leader: newN } : p), accounts: (S.config.accounts || []).map(a => a.staff === oldN ? { ...a, staff: newN } : a) });
-    for (const j of jobs) await S.db.doc('jobs/' + j.id).update({ people: (j.people || []).map(x => x === oldN ? newN : x), leaders: (j.leaders || []).map(x => x === oldN ? newN : x), teams: (j.teams || []).map(t => t.name === oldN ? { ...t, name: newN } : t) });
+    for (const j of jobs) await S.db.doc('jobs/' + j.id).update({ people: (j.people || []).map(x => x === oldN ? newN : x), leaders: (j.leaders || []).map(x => x === oldN ? newN : x), teams: (j.teams || []).map(t => t.name === oldN ? { ...t, name: newN } : t), slots: (j.slots || []).map(x => ({ ...x, people: (x.people || []).map(y => y === oldN ? newN : y), teams: (x.teams || []).map(y => y === oldN ? newN : y) })) });
     for (const r of [...S.times.values()].filter(r => r.name === oldN)) { await S.db.doc('times/' + timeKey(r.jobId, newN)).set({ ...r, name: newN }); await S.db.doc('times/' + timeKey(r.jobId, oldN)).delete(); }
     for (const [id, d] of dayList) await S.db.doc('days/' + id).update({ leave: (d.leave || []).map(x => x === oldN ? newN : x), office: (d.office || []).map(x => x === oldN ? newN : x) });
   }, `已改名為「${newN}」，更新 ${jobs.length} 個場次`);
@@ -1318,6 +1339,7 @@ function openEditor(job, date, draft) {
     if (old.length) { F.teams = [...(F.teams || [])]; for (const n of old) if (!F.teams.some(t => t.name === n)) F.teams.push({ name: n, count: 1, members: leaderOf(n) ? [leaderOf(n)] : [] }); F.people = F.people.filter(n => !tn.has(n)); F.leaders = (F.leaders || []).filter(n => !tn.has(n)); }
   }
   F.people = F.people || []; F.vehicles = F.vehicles || []; F.ext = F.ext || []; F.leaders = F.leaders || []; F.teams = JSON.parse(JSON.stringify(F.teams || []));
+  F.slots = JSON.parse(JSON.stringify(F.slots || [])).map(x => ({ time: x.time || '', place: x.place || '', people: [...(x.people || [])], teams: [...(x.teams || [])] }));
   const ro = S.canWrite === false;
   const sh = $('#sheet');
   sh.innerHTML = `<div class="card" role="dialog" aria-modal="true" aria-labelledby="ed-h">
@@ -1347,6 +1369,7 @@ function openEditor(job, date, draft) {
       <div id="pick-p2"></div>
       <div id="pick-t"></div>
     </div>
+    <div class="field" id="f-slots"></div>
     <div class="field"><span>車輛</span><div id="pick-v"></div></div>
     <div class="field"><span>外調車輛（沒勾「已確認」的，排班表上會標紅）</span>
       <div id="ext-list" class="ext-list"></div>
@@ -1383,7 +1406,29 @@ function readForm() {
   F.unattended = $('#f-un').checked;
   F.tentative = !!$('#f-tent')?.checked; F.internal = !!$('#f-int')?.checked;
   F.lodging = !!$('#f-lodge')?.checked;
-  readExt(); readTeams();
+  readExt(); readTeams(); readSlots();
+}
+function readSlots() {
+  if (!F || !F.slots) return;
+  F.slots.forEach((x, i) => { if ($('#f-slot' + i)) x.time = tpVal('f-slot' + i); const p = $('#f-slotp' + i); if (p) x.place = p.value.trim(); });
+}
+// 時段：先在上面勾人員、團隊，再到這裡把要提早或晚到的人勾進時段（一個人只能在一個時段）
+function renderSlots() {
+  const box = $('#f-slots'); if (!box || !F) return;
+  const ro = S.canWrite === false;
+  const teamNamesF = F.teams.filter(t => t && t.name).map(t => t.name);
+  F.slots.forEach(x => { x.people = x.people.filter(n => F.people.includes(n)); x.teams = x.teams.filter(n => teamNamesF.includes(n)); });
+  const who = [...F.people.map(n => ({ n, team: false })), ...teamNamesF.map(n => ({ n, team: true }))];
+  const where = (w) => F.slots.findIndex(x => (w.team ? x.teams : x.people).includes(w.n));
+  box.innerHTML = `<span>時段（同一場有人要比較早或比較晚到時用；沒勾進時段的人照上面的時間）</span>
+    ${F.slots.map((x, i) => `<div class="slotbox" data-si="${i}">
+      <div class="slothead"><span class="slotn">時段 ${i + 1}</span>${timePick('f-slot' + i, x.time, `時段 ${i + 1}`)}<input type="text" class="slotplace" id="f-slotp${i}" value="${esc(x.place)}" placeholder="地點（選填），例如：公司" aria-label="時段 ${i + 1} 地點">${ro ? '' : `<button type="button" class="mini" data-act="slotrm" data-i="${i}">刪除這個時段</button>`}</div>
+      <div class="picks">${who.length ? who.map(w => { const k = where(w); const on = k === i;
+        return `<button type="button" class="pick" data-act="slotpick" data-i="${i}" data-name="${esc(w.n)}" data-team="${w.team ? 1 : ''}" aria-pressed="${on}"><b>${esc(w.n)}</b>${w.team ? '<i>整隊</i>' : k >= 0 && !on ? `<i>在時段 ${k + 1}</i>` : ''}</button>`; }).join('') : '<span class="hint">先在上面勾人員或團隊</span>'}</div>
+    </div>`).join('')}
+    ${ro ? '' : F.slots.length >= SLOT_MAX ? `<p class="hint" style="margin:6px 0 0">最多 ${SLOT_MAX} 個時段；再多建議拆成兩個場次。</p>` : `<div><button type="button" class="mini add" data-act="slotadd" style="margin-top:6px">＋ 時段</button></div>`}`;
+  initWheels(box);
+  if (ro) box.querySelectorAll('.wheel').forEach(w => w.style.pointerEvents = 'none');
 }
 /* 滾輪時間選擇：時、分兩欄，可用滑鼠滾輪、觸控滑動、點選或方向鍵 */
 const WI = 36;
@@ -1414,12 +1459,14 @@ function wheelTo(w, i, smooth) {
   w.scrollTo({ top: i * WI, behavior: smooth && !matchMedia('(prefers-reduced-motion: reduce)').matches ? 'smooth' : 'auto' });
 }
 function wheelCommit(w) {
+  if (!w.isConnected) return; // 時段區重畫後，舊的滾輪已經不在畫面上，不要再存
   const i = Math.max(0, Math.min(w.children.length - 1, Math.round(w.scrollTop / WI)));
   [...w.children].forEach((c, k) => c.classList.toggle('sel', k === i));
   const v = w.children[i].dataset.v;
   if (v === w.dataset.v) return;
   w.dataset.v = v;
   const tp = w.closest('.tp'); tp.classList.toggle('set', tp.querySelector('[data-tp=h]').dataset.v !== '--');
+  if (w.closest('#f-slots')) { readSlots(); return; } // 時段的時間不影響上面的提示，不用重畫
   renderPicks();
 }
 function initWheels(root) {
@@ -1669,6 +1716,7 @@ function renderPicks() {
   $('#pick-l').innerHTML = cand.length
     ? `<div class="picks">${cand.map(n => `<button type="button" class="pick lpick" data-act="lead" data-name="${esc(n)}" aria-pressed="${F.leaders.includes(n)}"><b>${esc(n)}</b>${F.leaders.includes(n) ? '<i>帶班</i>' : ''}</button>`).join('')}</div>`
     : '<span class="hint">先在上面勾選正職人員</span>';
+  renderSlots();
 }
 // 排班時直接新增支援人員：加進名單（支援組）並幫他勾起來
 async function addSupport() {
@@ -1766,7 +1814,8 @@ document.addEventListener('click', e => {
   const job = F.id ? S.jobs.get(F.id) : null; openEditor(job || null, d.F.date, d.F);
 });
 function jobBody(f) {
-  return { address: (f.address || '').trim(), teams: (f.teams || []).filter(t => t && t.name).map(t => ({ name: t.name, count: +t.count || 0, members: (t.members || []).slice(0, +t.count || 0).map(x => String(x || '').trim()) })), date: f.date, order: f.order ?? Date.now(), title: f.title, start: f.start, end: f.end, timeNote: f.timeNote, timeSub: f.timeSub || '', people: f.people, leaders: (f.leaders || []).filter(n => f.people.includes(n)), vehicles: f.vehicles, ext: (f.ext || []).filter(extFilled).map(({ manual, ...e }) => e), note: f.note, unattended: !!f.unattended, tentative: !!f.tentative, lodging: !!f.lodging, internal: !!f.internal };
+  return { address: (f.address || '').trim(), teams: (f.teams || []).filter(t => t && t.name).map(t => ({ name: t.name, count: +t.count || 0, members: (t.members || []).slice(0, +t.count || 0).map(x => String(x || '').trim()) })), date: f.date, order: f.order ?? Date.now(), title: f.title, start: f.start, end: f.end, timeNote: f.timeNote, timeSub: f.timeSub || '', people: f.people, leaders: (f.leaders || []).filter(n => f.people.includes(n)), vehicles: f.vehicles, ext: (f.ext || []).filter(extFilled).map(({ manual, ...e }) => e), note: f.note, unattended: !!f.unattended, tentative: !!f.tentative, lodging: !!f.lodging, internal: !!f.internal,
+    slots: (f.slots || []).filter(x => x && x.time).map(x => ({ time: x.time, place: String(x.place || '').trim(), people: (x.people || []).filter(n => (f.people || []).includes(n)), teams: (x.teams || []).filter(n => (f.teams || []).some(t => t && t.name === n)) })).filter(x => x.people.length || x.teams.length).slice(0, SLOT_MAX) };
 }
 async function write(fn, okMsg) {
   try { await fn(); if (okMsg) toast(okMsg); return true; }
@@ -1791,6 +1840,7 @@ function askOvernight() {
 async function saveJob() {
   readForm();
   if (!F.title) { $('#f-title').focus(); toast('請填場次名稱'); return; }
+  { const k = (F.slots || []).findIndex(x => !x.time && (x.people.length || x.teams.length)); if (k >= 0) { toast(`時段 ${k + 1} 還沒選時間`); return; } }
   if (F.end && F.start && toMin(F.end) === toMin(F.start)) { toast('開始和結束時間不能一樣'); return; }
   if (isOvernight(F) && F.overnightOk !== F.start + '-' + F.end) { askOvernight(); return; }
   const dates = rangeDates(F.date, F.dateEnd);
@@ -1915,6 +1965,9 @@ document.addEventListener('click', async e => {
   else if (a === 'rasave') saveRosterAdd();
   else if (a === 'extinfo') { hideTip(); openExtInfo(t.dataset.id, +t.dataset.i); }
   else if (a === 'teamsave') saveTeam();
+  else if (a === 'slotadd') { readForm(); if (F.slots.length < SLOT_MAX) F.slots.push({ time: '', place: '', people: [], teams: [] }); renderSlots(); }
+  else if (a === 'slotrm') { readForm(); F.slots.splice(+t.dataset.i, 1); renderSlots(); }
+  else if (a === 'slotpick') { readForm(); const i = +t.dataset.i, n = t.dataset.name, k = t.dataset.team ? 'teams' : 'people'; const on = F.slots[i][k].includes(n); F.slots.forEach(x => { x[k] = x[k].filter(y => y !== n); }); if (!on) F.slots[i][k].push(n); renderSlots(); }
   else if (a === 'pick') { const f = t.dataset.kind === 'p' ? 'people' : 'vehicles'; const n = t.dataset.name; F[f] = F[f].includes(n) ? F[f].filter(x => x !== n) : [...F[f], n]; renderPicks(); }
   else if (a === 'save') saveJob();
   else if (a === 'addsup') { F.adding = true; renderPicks(); $('#f-newsup')?.focus(); }
@@ -3585,20 +3638,26 @@ function jobSig(j) {
   return { date: j.date || '', title: j.title || '', start: j.start || '', end: j.end || '', address: (j.address || '').trim(),
     people: [...(j.people || [])], vehicles: [...(j.vehicles || [])],
     teams: (j.teams || []).filter(t => t && t.name).map(t => `${t.name} ${t.count || 0}人`),
-    ext: (j.ext || []).filter(e => e && e.ok && e.plate).map(e => [e.plate, e.company, e.type, e.driver, e.phone].filter(Boolean).join(' ')) };
+    ext: (j.ext || []).filter(e => e && e.ok && e.plate).map(e => [e.plate, e.company, e.type, e.driver, e.phone].filter(Boolean).join(' ')),
+    ...(slotsOf(j).length ? { slots: slotsOf(j).map(x => ({ time: x.time, place: x.place || '', people: [...(x.people || [])], teams: [...(x.teams || [])] })) } : {}) }; // 沒有時段就不放這個鍵，舊的通知紀錄才比得起來
 }
 // 目前已確定（不是預排）、今天以後的場次
 function confirmedNow() { const o = {}, today = todayStr(); for (const j of S.jobs.values()) if (!j.tentative && (j.date || '') >= today) o[j.id] = jobSig(j); return o; }
 const nfDay = d => `${md(d)}（${WD[parseD(d).getDay()]}）`;
 const nfName = (s, t = true) => `${s.title || '未命名'}${t && s.start ? ' ' + s.start : ''}`;
 const nfTime = s => s.start ? s.start + (s.end ? '–' + s.end : '') : '未定';
+// 時段：每個人自己的時間（在時段裡就用時段，不然用場次時間）
+const nfSlot = (s, n) => (s.slots || []).find(x => (x.people || []).includes(n));
+const nfPT = (s, n) => { const x = nfSlot(s, n); return x ? slotLabel(x) : nfTime(s); };
+const nfNameFor = (s, n) => { const x = nfSlot(s, n); return x ? `${s.title || '未命名'} ${slotLabel(x)}` : nfName(s); };
+const nfSlotsText = s => (s.slots || []).map(x => `${slotLabel(x)}：${slotWho(x).join('、') || '沒有人'}`).join('；');
 // 一個場次的變更：頻道用的一行（line）、清單用的文字（text）、每個人私訊的內容（per）
 function nfDescribe(id, a, b) {
   const per = {}; const add = (n, t) => (per[n] ||= []).push(t);
   let line, day;
   if (!a) {
-    day = b.date; line = `${nfName(b)}：新增場次${b.people.length ? '（' + b.people.join('、') + '）' : ''}`;
-    b.people.forEach(n => add(n, `新增排班 ${nfDay(b.date)}${nfName(b)}`));
+    day = b.date; line = `${nfName(b)}：新增場次${b.people.length ? '（' + b.people.join('、') + '）' : ''}${(b.slots || []).length ? '；時段 ' + nfSlotsText(b) : ''}`;
+    b.people.forEach(n => add(n, `新增排班 ${nfDay(b.date)}${nfNameFor(b, n)}`));
   } else if (!b) {
     day = a.date; line = `${nfName(a, false)}：取消`;
     a.people.forEach(n => add(n, `${nfDay(a.date)}${nfName(a, false)} 取消`));
@@ -3607,7 +3666,7 @@ function nfDescribe(id, a, b) {
     const common = [];
     if (a.date !== b.date) common.push(`日期改成 ${nfDay(b.date)}`);
     if (a.title !== b.title) common.push(`名稱改成 ${b.title}`);
-    if (a.start !== b.start || a.end !== b.end) common.push(`時間改成 ${nfTime(b)}（原本${nfTime(a)}）`);
+    const tCh = a.start !== b.start || a.end !== b.end, sCh = JSON.stringify(a.slots || []) !== JSON.stringify(b.slots || []);
     if (a.address !== b.address) common.push(b.address ? `地址改成 ${b.address}` : '取消地址');
     if (a.vehicles.join('、') !== b.vehicles.join('、')) common.push(`車輛改成 ${b.vehicles.join('、') || '無'}`);
     if (a.teams.join('、') !== b.teams.join('、')) common.push(`支援團隊改成 ${b.teams.join('、') || '無'}`);
@@ -3615,13 +3674,16 @@ function nfDescribe(id, a, b) {
     const inn = b.people.filter(n => !a.people.includes(n)), out = a.people.filter(n => !b.people.includes(n));
     const stay = b.people.filter(n => a.people.includes(n));
     const all = [...common];
+    if (tCh) all.push(`時間改成 ${nfTime(b)}（原本${nfTime(a)}）`);
+    if (sCh) all.push(`時段改成 ${nfSlotsText(b) || '無'}`);
     if (inn.length) all.push(`新增排班 ${inn.join('、')}`);
     if (out.length) all.push(`取消排班 ${out.join('、')}`);
     const nm = nfName(a, false);
     line = `${nm}：${all.join('；')}`;
-    inn.forEach(n => add(n, `新增排班 ${nfDay(b.date)}${nfName(b)}`));
+    inn.forEach(n => add(n, `新增排班 ${nfDay(b.date)}${nfNameFor(b, n)}`));
     out.forEach(n => add(n, `取消排班 ${nfDay(a.date)}${nm}`));
-    stay.forEach(n => { if (common.length) add(n, `${nfDay(a.date)}${nm} ${common.join('；')}`); });
+    // 時間只通知真的變了的人：場次時間改了只通知照場次時間的人；時段改了只通知那個時段的人
+    stay.forEach(n => { const c = [...common]; if (nfPT(a, n) !== nfPT(b, n)) c.push(`時間改成 ${nfPT(b, n)}（原本 ${nfPT(a, n)}）`); if (c.length) add(n, `${nfDay(a.date)}${nm} ${c.join('；')}`); });
   }
   return { id, date: day, line, text: nfDay(day) + line, per, people: Object.keys(per) };
 }
@@ -4028,7 +4090,7 @@ const OPTIONAL_LISTS = ['trash', 'times', 'mileage', 'vrec', 'prec', 'stays', 'n
 const FIELD_DEFS = {
   staff: { name: ['Title', '姓名'], group: ['Group', '組別'], order: ['SortOrder', '排序'], active: ['Active', '啟用'], email: ['Email', '電子郵件'], leader: ['Leader', '負責人'] },
   options: { name: ['Title', '名稱'], cat: ['Category', '類別'], order: ['SortOrder', '排序'], serviceKm: ['ServiceKm', '保養里程'], serviceDate: ['ServiceDate', '下次保養日'] },
-  jobs: { title: ['Title', '場次名稱'], key: ['JobKey', '場次代碼'], date: ['JobDate', '日期'], start: ['StartTime', '開始時間'], end: ['EndTime', '結束時間'], timeNote: ['TimeNote', '時間說明'], people: ['Staff', '人員'], leaders: ['Leaders', '帶班'], vehicles: ['Vehicles', '車輛'], unattended: ['Unattended', '不留守'], note: ['Note', '備註'], order: ['SortOrder', '排序'], address: ['Address', '地址'], teams: ['Teams', '團隊'] , tentative: ['Tentative', '預排'], lodging: ['Lodging', '住宿'], internal: ['Internal', '公司事務'], timeSub: ['TimeSub', '時間下方說明'] },
+  jobs: { title: ['Title', '場次名稱'], key: ['JobKey', '場次代碼'], date: ['JobDate', '日期'], start: ['StartTime', '開始時間'], end: ['EndTime', '結束時間'], timeNote: ['TimeNote', '時間說明'], people: ['Staff', '人員'], leaders: ['Leaders', '帶班'], vehicles: ['Vehicles', '車輛'], unattended: ['Unattended', '不留守'], note: ['Note', '備註'], order: ['SortOrder', '排序'], address: ['Address', '地址'], teams: ['Teams', '團隊'] , tentative: ['Tentative', '預排'], lodging: ['Lodging', '住宿'], internal: ['Internal', '公司事務'], timeSub: ['TimeSub', '時間下方說明'], slots: ['TimeSlots', '時段'] },
   ext: { company: ['Title', '公司'], key: ['JobKey', '場次代碼'], date: ['JobDate', '日期'], type: ['CarType', '車種'], plate: ['Plate', '車號'], driver: ['Driver', '司機姓名'], phone: ['Phone', '電話'], ok: ['Confirmed', '已確認'] },
   days: { key: ['Title', '日期代碼'], date: ['DayDate', '日期'], leave: ['Leave', '休假'], office: ['Office', '公司'] },
   trash: { title: ['Title', '場次名稱'], data: ['Data', '資料'] },
@@ -4050,7 +4112,7 @@ const DATE_KEYS = { jobs: ['date'], ext: ['date'], days: ['date'], times: ['date
 const BOOL_KEYS = { staff: ['active'], jobs: ['unattended', 'tentative', 'lodging', 'internal'], ext: ['ok'] };
 const toBool = v => (v === null || v === undefined || v === '') ? undefined : v === true || v === 1 || /^(1|true|yes|y|是)$/i.test(String(v).trim());
 // 清單沒有這欄也能用，只是那項資料不會存
-const OPTIONAL_FIELDS = { ext: ['phone'], staff: ['email', 'leader'], options: ['serviceKm', 'serviceDate'], jobs: ['address', 'teams', 'tentative', 'lodging', 'internal', 'timeSub'], times: ['slot', 'member'], mileage: ['gap'] };
+const OPTIONAL_FIELDS = { ext: ['phone'], staff: ['email', 'leader'], options: ['serviceKm', 'serviceDate'], jobs: ['address', 'teams', 'tentative', 'lodging', 'internal', 'timeSub', 'slots'], times: ['slot', 'member'], mileage: ['gap'] };
 const OPT_CATS = [['vehicles', '公司車輛'], ['extCompanies', '外調公司'], ['carTypes', '車種']];
 // 權限對應的群組（config.js 的 groups）。「排班編輯」沿用原本的 editorGroupId。
 const PERM_LABEL = { edit: '排班編輯', timeSelf: '班表-填自己時間', timeSupport: '班表-填支援時間', viewTime: '班表-看大家時間', editTime: '班表-改大家時間', km: '班表-登記里程', export: '班表-匯出', admin: '班表-權限管理', fleet: '班表-車輛管理', private: '車輛-私人車', viewLodge: '班表-查看住宿', lodging: '班表-編輯住宿', notice: '班表-一般通知' };
@@ -4400,8 +4462,10 @@ function makeDb(B, ME) {
   const LISTS = ['jobs', 'ext', 'days', 'staff', 'options', 'trash', 'times', 'mileage', 'vrec', 'prec', 'stays', 'notify', 'xfleet', 'hotels'];
   const textOf = s => { s = String(s ?? ''); return /^\s*</.test(s) ? new DOMParser().parseFromString(s, 'text/html').body.textContent : s; };
   const parseTeams = s => { try { const a = JSON.parse(textOf(s) || '[]'); return Array.isArray(a) ? a.filter(t => t && t.name).map(t => ({ name: String(t.name), count: +t.count || 0, members: (t.members || []).map(x => String(x || '')) })) : []; } catch (_) { return []; } };
+  // 時段（2026-12-03）：場次 TimeSlots 欄存 JSON [{time, place, people[], teams[]}]
+  const parseSlots = s => { try { const a = JSON.parse(textOf(s) || '[]'); return Array.isArray(a) ? a.filter(x => x && x.time).map(x => ({ time: String(x.time), place: String(x.place || ''), people: (x.people || []).map(String), teams: (x.teams || []).map(String) })) : []; } catch (_) { return []; } };
   const extOf = r => ({ company: r.f.company || '', type: r.f.type || '', plate: r.f.plate || '', driver: r.f.driver || '', phone: r.f.phone || '', ok: !!r.f.ok });
-  const jobOf = (f, exts) => ({ tentative: !!f.tentative, lodging: !!f.lodging, internal: !!f.internal, timeSub: f.timeSub || '', date: f.date || '', order: f.order ?? 0, title: f.title || '', start: f.start || '', end: f.end || '', timeNote: f.timeNote || '', address: f.address || '', teams: parseTeams(f.teams), people: splitNames(f.people), leaders: splitNames(f.leaders), vehicles: splitNames(f.vehicles), ext: (exts || []).map(e => ({ ...e.v })), note: f.note || '', unattended: !!f.unattended });
+  const jobOf = (f, exts) => ({ tentative: !!f.tentative, lodging: !!f.lodging, internal: !!f.internal, timeSub: f.timeSub || '', date: f.date || '', order: f.order ?? 0, title: f.title || '', start: f.start || '', end: f.end || '', timeNote: f.timeNote || '', address: f.address || '', teams: parseTeams(f.teams), people: splitNames(f.people), leaders: splitNames(f.leaders), vehicles: splitNames(f.vehicles), ext: (exts || []).map(e => ({ ...e.v })), note: f.note || '', unattended: !!f.unattended, slots: parseSlots(f.slots) });
   const byOrder = (a, b) => (a.order ?? 9999) - (b.order ?? 9999);
   const num = v => (v === null || v === undefined || v === '' || isNaN(+v)) ? null : +v;
   // 帳號對應的排班人員：人員清單的 Email 欄 = 公司帳號
@@ -4564,7 +4628,9 @@ function makeDb(B, ME) {
   async function setJob(id, data) {
     const rec = M.jobs.get(id);
     const teams = (data.teams || []).filter(t => t && t.name);
-    const f = { tentative: !!data.tentative, lodging: !!data.lodging, internal: !!data.internal, timeSub: data.timeSub || '', title: data.title || '', key: id, date: data.date || '', start: data.start || '', end: data.end || '', timeNote: data.timeNote || '', address: data.address || '', teams: teams.length ? JSON.stringify(teams) : '', people: joinNames(data.people), leaders: joinNames(data.leaders), vehicles: joinNames(data.vehicles), unattended: !!data.unattended, note: data.note || '', order: data.order ?? 0 };
+    const slots = (data.slots || []).filter(x => x && x.time && ((x.people || []).length || (x.teams || []).length));
+    const f = { tentative: !!data.tentative, lodging: !!data.lodging, internal: !!data.internal, timeSub: data.timeSub || '', title: data.title || '', key: id, date: data.date || '', start: data.start || '', end: data.end || '', timeNote: data.timeNote || '', address: data.address || '', teams: teams.length ? JSON.stringify(teams) : '', people: joinNames(data.people), leaders: joinNames(data.leaders), vehicles: joinNames(data.vehicles), unattended: !!data.unattended, note: data.note || '', order: data.order ?? 0, slots: slots.length ? JSON.stringify(slots) : '' };
+    if (slots.length && !B.hasCol('jobs', 'slots')) throw userErr('「場次」清單還沒有 TimeSlots 欄位，「時段」存不進去。請照設定紀錄新增欄位（多行文字、純文字）。');
     if (f.internal && !B.hasCol('jobs', 'internal')) throw userErr('「場次」清單還沒有 Internal 欄位，「公司事務」存不進去。請照設定紀錄新增欄位（是/否）。');
     if (f.timeSub && !B.hasCol('jobs', 'timeSub')) throw userErr('「場次」清單還沒有 TimeSub 欄位，「時間下方的說明」存不進去。請照設定紀錄新增欄位（單行文字）。');
     if (teams.length && !B.hasCol('jobs', 'teams')) throw userErr('「場次」清單還沒有 Teams 欄位，團隊存不進去。請管理員照設定紀錄新增欄位。');
@@ -5019,6 +5085,15 @@ function refresh() {
 
 <!--
 ================ 修改紀錄（最新的在最上面） ================
+
+2026-12-04 12:30　場次加「時段」：同一場有人要比較早或比較晚到——班表有影響；車輛管理沒有改（只多讀場次一個欄位）
+  ・編輯場次在人員下面多「＋ 時段」：設時間、地點（選填），勾這個時段有誰（支援團隊整隊勾）；最多 3 個時段。
+    一個人只能在一個時段；沒勾進時段的人照場次的時間。時段有人卻沒選時間，存檔會擋下來。
+  ・依日期：時間下面多一小段「06:30 公司 / 嘎、程」；依人員：還沒填工時的格子用藍字顯示他自己的到達時間。
+  ・通知更新：私訊照每個人自己的時間；改場次時間只通知照場次時間的人，改時段只通知那個時段的人；頻道訊息列出時段。
+  ・同天兩場的提醒，在時段裡的人用時段的開始時間比。
+  ・要先在 SharePoint「場次」清單新增欄位 TimeSlots（多行文字、純文字）。還沒加之前其他功能照常，加時段存檔會提示。
+  ・從 prod20 改（prod21「只讀有變的清單」還沒放進來）。
 
 2026-11-29 01:10　找到變慢的原因：「通知紀錄」清單多出 23,986 筆（應該只有 1 筆「last」），每次打開都整張讀，要 22 秒——只影響班表
   ・通知紀錄改成只讀最新 20 筆（SharePoint 依 Id 由新到舊），多出來的舊筆數不再拖慢。
