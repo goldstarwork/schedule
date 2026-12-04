@@ -4152,7 +4152,17 @@ async function initAuth() {
     auth: { clientId: SC.clientId, authority: 'https://login.microsoftonline.com/' + SC.tenantId, redirectUri: redirectUri(), supportsNestedAppAuth: true },
     cache: { cacheLocation: 'localStorage' }
   });
-  if (!IN_TEAMS) { const r = await PCA.handleRedirectPromise(); if (r && r.account) PCA.setActiveAccount(r.account); }
+  if (!IN_TEAMS) {
+    try { const r = await PCA.handleRedirectPromise(); if (r && r.account) PCA.setActiveAccount(r.account); }
+    catch (e) {
+      // 登入回來失敗（例如 AADSTS70008：很久沒用、登入紀錄過期）：清掉這台的登入紀錄，自動重新登入一次；同一個分頁第二次還失敗才顯示錯誤
+      console.warn('[登入] 回來時失敗，清掉登入紀錄重新登入', e);
+      let again = false; try { again = sessionStorage.getItem('gw-relogin') === '1'; sessionStorage.setItem('gw-relogin', '1'); } catch (_) {}
+      if (again) throw e;
+      try { await PCA.clearCache?.(); } catch (_) {}
+      PCA.setActiveAccount(null);
+    }
+  }
   if (!PCA.getActiveAccount() && PCA.getAllAccounts().length) PCA.setActiveAccount(PCA.getAllAccounts()[0]);
 }
 function getToken(scopes = SCOPES) {
@@ -4170,6 +4180,7 @@ function getToken(scopes = SCOPES) {
     if (!r && scopes !== SCOPES) r = await PCA.acquireTokenPopup({ scopes, account });
     if (!r) { await PCA.acquireTokenRedirect({ scopes }); await new Promise(() => {}); }
     if (r.account) PCA.setActiveAccount(r.account);
+    try { sessionStorage.removeItem('gw-relogin'); } catch (_) {}
     T.v = r.accessToken; T.exp = r.expiresOn ? +new Date(r.expiresOn) : Date.now() + 30 * 60e3;
     return T.v;
   })().finally(() => { T.p = null; });
@@ -5085,6 +5096,10 @@ function refresh() {
 
 <!--
 ================ 修改紀錄（最新的在最上面） ================
+
+2026-12-04 12:50　登入過期時自動重新登入——班表、車輛管理都有（同一套登入）
+  ・瀏覽器打開時出現「無法連線：AADSTS70008…expired due to inactivity」：這台電腦記的登入紀錄過期了。
+    改成：遇到這種情況自動清掉這台的登入紀錄、轉到微軟登入頁重新登入一次；同一個分頁再失敗才顯示錯誤（不會一直轉圈）。Teams 裡不受影響。
 
 2026-12-04 12:30　場次加「時段」：同一場有人要比較早或比較晚到——班表有影響；車輛管理沒有改（只多讀場次一個欄位）
   ・編輯場次在人員下面多「＋ 時段」：設時間、地點（選填），勾這個時段有誰（支援團隊整隊勾）；最多 3 個時段。
